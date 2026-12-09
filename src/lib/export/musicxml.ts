@@ -120,14 +120,25 @@ interface VoiceRender {
 
 function renderVoice(voice: MeasureVoice, measureStart: number, score: Score, part: ScorePart): VoiceRender {
   const xml: string[] = [];
-  const items: { start: number; duration: number; note?: NotatedNote }[] = [];
+  // Notes on one onset form a chord and are rendered as one unit: MusicXML
+  // only advances the bar on the first note of a chord, so every member must
+  // take the same segments. Splitting members separately added time.
+  const items: { start: number; duration: number; notes?: NotatedNote[] }[] = [];
 
-  for (const note of voice.notes) items.push({ start: note.start, duration: note.duration, note });
+  const notes = [...voice.notes].sort((a, b) => a.start - b.start || a.pitch - b.pitch);
+  for (const note of notes) {
+    const last = items[items.length - 1];
+    if (last && last.notes && Math.abs(last.start - note.start) < EPS) {
+      last.notes.push(note);
+      last.duration = Math.max(last.duration, note.duration);
+    } else {
+      items.push({ start: note.start, duration: note.duration, notes: [note] });
+    }
+  }
   for (const rest of voice.rests) items.push({ start: rest.start, duration: rest.duration });
-  items.sort((a, b) => a.start - b.start || (a.note ? 0 : 1) - (b.note ? 0 : 1));
+  items.sort((a, b) => a.start - b.start || (a.notes ? 0 : 1) - (b.notes ? 0 : 1));
 
   let end = 0;
-  let previousStart = -1;
   let previousPitch: number | undefined;
   const wholeMeasureRest =
     voice.notes.length === 0 &&
@@ -136,31 +147,30 @@ function renderVoice(voice: MeasureVoice, measureStart: number, score: Score, pa
     Math.abs(voice.rests[0].duration - score.beatsPerBar) < EPS;
 
   for (const item of items) {
-    if (item.note) {
-      const chord = Math.abs(item.start - previousStart) < EPS && xml.length > 0;
-      const spelling = spellPitch(item.note.pitch, score.keyFifths, score.keyMode, previousPitch);
+    if (item.notes) {
       const segments = splitDuration(item.start - measureStart, item.duration, score.beatsPerBar);
 
       segments.forEach((beats, index) => {
         const value = valueFor(beats);
-        xml.push(
-          noteXml({
-            chord: chord && index === 0,
-            spelling,
-            duration: beats,
-            type: value?.type ?? 'quarter',
-            dots: value?.dots ?? 0,
-            voice: voice.voice,
-            staff: voice.staff,
-            staves: part.staves,
-            tieStop: index > 0 || item.note!.tieStop,
-            tieStart: index < segments.length - 1 || item.note!.tieStart,
-          }),
-        );
+        item.notes!.forEach((note, member) => {
+          const spelling = spellPitch(note.pitch, score.keyFifths, score.keyMode, previousPitch);
+          previousPitch = note.pitch;
+          xml.push(
+            noteXml({
+              chord: member > 0,
+              spelling,
+              duration: beats,
+              type: value?.type ?? 'quarter',
+              dots: value?.dots ?? 0,
+              voice: voice.voice,
+              staff: voice.staff,
+              staves: part.staves,
+              tieStop: index > 0 || note.tieStop,
+              tieStart: index < segments.length - 1 || note.tieStart,
+            }),
+          );
+        });
       });
-
-      previousStart = item.start;
-      previousPitch = item.note.pitch;
     } else {
       const segments = wholeMeasureRest
         ? [score.beatsPerBar]
@@ -183,7 +193,6 @@ function renderVoice(voice: MeasureVoice, measureStart: number, score: Score, pa
           }),
         );
       });
-      previousStart = -1;
       previousPitch = undefined;
     }
 
