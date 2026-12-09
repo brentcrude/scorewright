@@ -122,8 +122,9 @@ export function buildPart(options: PartBuildOptions): ScorePart {
 
         const voiceNumber = staff === 1 ? voiceIndex + 1 : voiceIndex + 3;
         usedVoices.set(voiceNumber, staff);
-        const isPrimary = voiceNumber === 1;
-        voices.push(buildVoice(voiceNumber, staff, inMeasure, measureStart, measureEnd, isPrimary));
+        // Every voice fills its bar: importers read a short voice as a missing
+        // rest, and some drop the notes after it.
+        voices.push(buildVoice(voiceNumber, staff, inMeasure, measureStart, measureEnd, true));
       }
     }
 
@@ -209,6 +210,21 @@ function buildVoice(
       }
       break;
     }
+  }
+
+  // MusicXML chords carry one duration: only the first note of a chord advances
+  // the bar. Give every note in a chord the group's longest value, otherwise a
+  // short base note cuts the bar short by the difference.
+  for (let i = 0; i < sorted.length; ) {
+    const start = sorted[i].start;
+    let end = start + sorted[i].duration;
+    let last = i;
+    while (last + 1 < sorted.length && Math.abs(sorted[last + 1].start - start) < EPS) {
+      last += 1;
+      end = Math.max(end, sorted[last].start + sorted[last].duration);
+    }
+    for (let k = i; k <= last; k += 1) sorted[k].duration = round4(end - start);
+    i = last + 1;
   }
 
   const rests: NotatedRest[] = [];
